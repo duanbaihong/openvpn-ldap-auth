@@ -354,7 +354,12 @@ openvpn_plugin_func_v2 (openvpn_plugin_handle_t handle,
     action->context = auth_context;
     action->client_context = per_client_context;
     action->context_free_func = (void *)auth_context_free;
-    action_push( context->action_list, action );
+    if( !action_push( context->action_list, action ) ){
+      /* 队列已满,拒绝本次认证请求并释放资源,防止 LDAP 故障期间队列无限堆积 */
+      LOGERROR( "Authentication queue is full, rejecting request for user %s", auth_context->username );
+      action_free( action );
+      return OPENVPN_PLUGIN_FUNC_ERROR;
+    }
     return OPENVPN_PLUGIN_FUNC_DEFERRED;
   }
   else if (type == OPENVPN_PLUGIN_ENABLE_PF){
@@ -474,6 +479,8 @@ openvpn_plugin_func_v2 (openvpn_plugin_handle_t handle,
           la_learn_roles_delete(old_value);
           if(cc->profile->tc_enabled == TERN_TRUE)
             la_tc_user_delete(old_value->ip);
+          /* 释放从队列取出的旧数据,否则每次 update 事件泄漏一个完整 VpnData */
+          FreeConnVPNDataMem(old_value);
         }
         // 更新新数据
         new_value=malloc(sizeof(VpnData));

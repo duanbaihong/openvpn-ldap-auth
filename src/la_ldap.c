@@ -584,6 +584,17 @@ ldap_group_membership( LDAP *ldap, ldap_context_t *ldap_context, client_context_
     LDAPMessage *entry;
     char *attr;
     int group_num=0;
+    /* 同一 client_context 重复认证(重协商)时,先释放上一轮的 groups,
+     * 否则旧数组及内部字符串随认证次数持续泄漏 */
+    if( cc->groups ){
+      for( int gi=0; gi<cc->group_len; gi++ ){
+        FREE_IF_NOT_NULL( cc->groups[gi].groupname );
+        FREE_IF_NOT_NULL( cc->groups[gi].description );
+        FREE_IF_NOT_NULL( cc->groups[gi].rate_limit );
+      }
+      FREE_IF_NOT_NULL( cc->groups );
+      cc->group_len = 0;
+    }
     cc->group_len=nbrow;
     cc->groups=(VpnConnGroups *) la_malloc(sizeof(VpnConnGroups)*nbrow);
     for (entry = ldap_first_entry(ldap, result); 
@@ -709,6 +720,10 @@ la_ldap_handle_authentication( ldap_context_t *l, action_t *a){
             if(ldap==NULL) {
               LOGERROR( "LDAP conn handle is lost, Reconnect to ldap server %s", config->ldap->uri );
               ldap = connect_ldap( l );
+              if( ldap == NULL ){
+                ldap_conn_handle_free( NULL, userdn );
+                return res;
+              }
             };
             rc = ldap_binddn( ldap, config, config->ldap->binddn, config->ldap->bindpw );
             // if(rc!=LDAP_SUCCESS) return 
@@ -792,7 +807,7 @@ int config_load_ldap_groups_profiles(ldap_context_t *l)
   la_ldap_set_timeout( config, &timeout );
   if( ldap == NULL ){
     LOGERROR( "Could not connect to URI %s", config->ldap->uri );
-    return rc;
+    return -1;
   }
   /* bind to LDAP server anonymous or authenticated */
   rc = ldap_binddn( ldap, config, config->ldap->binddn, config->ldap->bindpw );
@@ -846,8 +861,10 @@ int config_load_ldap_groups_profiles(ldap_context_t *l)
         }
         group_num++;
         if(ber != NULL) ber_free(ber, 0);
-        lp->iptable_rules=iptablerules;
       }
+      /* 赋值必须在 entry 循环外:0 条 entry 时也要挂载,
+       * 否则已分配的 iptablerules 泄漏,且调用方 reload 会误用旧指针造成 use-after-free */
+      lp->iptable_rules=iptablerules;
     }
   }
   ldap_conn_handle_free(ldap,NULL);
@@ -870,11 +887,12 @@ la_tc_reload(ldap_context_t *l){
 int ldap_conn_handle_free(LDAP *ldap, char *userdn)
 {
   int rc=0;
+  /* userdn 的释放不能依赖 ldap 非空:重连失败等场景 ldap 为 NULL 但 userdn 仍需释放 */
+  check_and_free( userdn );
   if(!ldap) return rc;
   rc = ldap_unbind_ext_s( ldap, NULL, NULL );
   if( rc != LDAP_SUCCESS ){
     LOGERROR( "ldap_unbind_ext_s return value: %d/0x%2X %s", rc, rc, ldap_err2string( rc ) );
   }
-  check_and_free( userdn );
   return rc;
 }

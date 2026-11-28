@@ -26,6 +26,9 @@ pthread_mutex_t action_mutex;
 pthread_cond_t action_cond;
 pthread_attr_t action_thread_attr;
 
+/* 认证队列上限:LDAP 故障时认证线程阻塞,无上限队列会随客户端重试无限堆积直至 OOM */
+#define ACTION_QUEUE_MAX 10000
+
 action_t *
 action_new( )
 {
@@ -51,19 +54,29 @@ action_free( void *a)
 /* forward declaration of main loop */
 
 
-void action_push(list_t *list, action_t *action)
+bool action_push(list_t *list, action_t *action)
 {
+  bool pushed = true;
   pthread_mutex_lock(&action_mutex);
-  if (action->type == LDAP_AUTH_ACTION_QUIT)
-    list_prepend(list, (void *)action);
-  else
-    list_append(list, (void *)action);
-  if (list_length(list) == 1)
+  /* QUIT 指令必须始终入队,否则关闭流程会卡死 */
+  if (action->type != LDAP_AUTH_ACTION_QUIT && list_length(list) >= ACTION_QUEUE_MAX)
   {
-    pthread_cond_signal(&action_cond);
-    LOGINFO("Sent signal to authenticating queue");
+    pushed = false;
+  }
+  else
+  {
+    if (action->type == LDAP_AUTH_ACTION_QUIT)
+      list_prepend(list, (void *)action);
+    else
+      list_append(list, (void *)action);
+    if (list_length(list) == 1)
+    {
+      pthread_cond_signal(&action_cond);
+      LOGINFO("Sent signal to authenticating queue");
+    }
   }
   pthread_mutex_unlock(&action_mutex);
+  return pushed;
 }
 
 action_t *

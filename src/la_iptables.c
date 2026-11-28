@@ -338,6 +338,7 @@ static void update_chain_rules(char *name, IptableChainItems *old, IptableChainI
 
 static void rebuild_online_forwards(const char *chain_name) {
     if (!ConnVpnQueue_r) return;
+    pthread_mutex_lock(&queue_mutex);
     for (ConnNode *n = ConnVpnQueue_r->front->next; n; n = n->next) {
         VpnData *d = n->data;
         for (int j = 0; j < d->group_len; j++) {
@@ -350,10 +351,12 @@ static void rebuild_online_forwards(const char *chain_name) {
             }
         }
     }
+    pthread_mutex_unlock(&queue_mutex);
 }
 
 static void drop_online_forwards(const char *chain_name) {
     if (!ConnVpnQueue_r) return;
+    pthread_mutex_lock(&queue_mutex);
     for (ConnNode *n = ConnVpnQueue_r->front->next; n; n = n->next) {
         VpnData *d = n->data;
         for (int j = 0; j < d->group_len; j++) {
@@ -367,36 +370,39 @@ static void drop_online_forwards(const char *chain_name) {
             }
         }
     }
+    pthread_mutex_unlock(&queue_mutex);
 }
 
 int la_iptables_reload(ldap_context_t *l) {
     profile_config_t *lp = l->config->profiles->first->data;
     LdapIptableRoles *old_rules = lp->iptable_rules;
 
-    LdapIptableRoles *saved = lp->iptable_rules;
     int ret = config_load_ldap_groups_profiles(l);
     LdapIptableRoles *new_rules = lp->iptable_rules;
-    if (ret != 0 || !new_rules) {
-        lp->iptable_rules = saved;
+    /* 加载失败或未产生新规则时,lp->iptable_rules 仍指向 old_rules;
+     * 此时必须放弃本次 reload,绝不能 free(old_rules)——
+     * old/new 同指针,free 后的遍历与下次 reload 都是 use-after-free */
+    if (ret != 0 || !new_rules || new_rules == old_rules) {
         return -1;
     }
-    lp->iptable_rules = saved;
     config_iptable_role_merge(new_rules, iptblrules);
 
     pthread_mutex_lock(&action_mutex);
 
-    for (int i = 0; i < old_rules->clen; i++) {
-        char *name = old_rules->chains[i].chain_name;
-        if (chain_find(new_rules, name) >= 0) continue;
-        LOGINFO("iptables reload: delete chain %s", name);
-        drop_online_forwards(name);
-        ldap_plugin_run_system(IPTABLE_EMPTY_FILTER, name, "");
-        ldap_plugin_run_system(IPTABLE_DELETE_FILTER, name, "");
+    if (old_rules) {
+        for (int i = 0; i < old_rules->clen; i++) {
+            char *name = old_rules->chains[i].chain_name;
+            if (chain_find(new_rules, name) >= 0) continue;
+            LOGINFO("iptables reload: delete chain %s", name);
+            drop_online_forwards(name);
+            ldap_plugin_run_system(IPTABLE_EMPTY_FILTER, name, "");
+            ldap_plugin_run_system(IPTABLE_DELETE_FILTER, name, "");
+        }
     }
 
     for (int i = 0; i < new_rules->clen; i++) {
         char *name = new_rules->chains[i].chain_name;
-        int old_idx = chain_find(old_rules, name);
+        int old_idx = old_rules ? chain_find(old_rules, name) : -1;
         if (old_idx < 0) {
             LOGINFO("iptables reload: create chain %s", name);
             ldap_plugin_run_system(IPTABLE_CREATE_FILTER, name, "");

@@ -21,6 +21,7 @@
 #include "list.h"
 #include "debug.h"
 #include <pthread.h>
+#include <stdbool.h>
 
 #ifndef __ACTION_H__
 #define __ACTION_H__
@@ -44,7 +45,8 @@ extern pthread_attr_t action_thread_attr;
 
 extern action_t *action_new( void );
 extern void action_free( void *action );
-extern void action_push(list_t *list, action_t *action);
+/* 入队成功返回 true;队列满时返回 false,action 所有权仍归调用者,由其负责释放 */
+extern bool action_push(list_t *list, action_t *action);
 extern action_t *action_pop(list_t *l);
 
 #endif /* __ACTION_H__ */

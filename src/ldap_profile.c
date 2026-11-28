@@ -280,6 +280,12 @@ ldap_account_load_from_dn( ldap_context_t *ldap_context, LDAP *ldap, char *dn, c
   /* if a NULL value was given for account, no action is taken */
   if( account == NULL )
     return 0;
+  /* 同一 client_context 会在每次重协商时重复进入本函数,
+   * push_options/iroutes 为只追加链表,不清空会随认证次数无限累积导致 OOM */
+  while( list_length( account->profile->push_options ) > 0 )
+    list_free_item( account->profile->push_options, list_first( account->profile->push_options ), la_free );
+  while( list_length( account->profile->iroutes ) > 0 )
+    list_free_item( account->profile->iroutes, list_first( account->profile->iroutes ), la_free );
   result = NULL;
   if (!ldap || !ldap_context){
     LOGERROR("ldap_account_load missing required parameter\n");

@@ -1,4 +1,5 @@
 #include <stdbool.h>
+#include <pthread.h>
 #include "la_tc.h"
 
 typedef struct Vpn_Conn_Groups_t 
@@ -30,6 +31,8 @@ typedef struct ConnQueue_s{
 
 // 定义全局队列
 extern ConnQueue *ConnVpnQueue_r;
+// 连接队列互斥锁(openvpn 主线程与 iptables monitor 线程并发保护)
+extern pthread_mutex_t queue_mutex;
 // dbh888 extra 2019-08-23
 
 extern bool InitConnVpnQueue(ConnQueue **CQ);
